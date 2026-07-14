@@ -1,7 +1,5 @@
 """API Client for Tecnosystemi integration."""
 
-from __future__ import annotations
-
 import asyncio
 import base64
 import hashlib
@@ -12,6 +10,8 @@ import aiohttp
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+DEFAULT_REQUEST_INTERVAL = 0.1
 
 
 class Device:
@@ -119,8 +119,17 @@ class AESTool:
 class TecnosystemiAPI:
     """Client for interacting with the Tecnosystemi cloud API."""
 
-    def __init__(self, device_id, username, password):
+    def __init__(
+        self,
+        device_id,
+        username,
+        password,
+        request_interval: float = DEFAULT_REQUEST_INTERVAL,
+    ):
         """Initialize the API client with credentials and device ID."""
+        if request_interval < 0:
+            raise ValueError("Request interval must not be negative")
+
         self.salt = base64.b64decode(b'bnM5MXdyNDg=').decode("utf-8")
         self.fix_token = base64.b64decode(b'R2E1bU02MUtDbTVCazE4bGhENUo5OTlqQzJNdTBWYWY=').decode("utf-8")
         self.device_id = device_id
@@ -136,6 +145,16 @@ class TecnosystemiAPI:
         # Since the calls to the API needs to be done sequentially, we use a lock
         # for these tasks, ensuring that there is no overlapping.
         self.api_lock = asyncio.Lock()
+        self._request_interval = request_interval
+        self._last_request_started = 0.0
+
+    async def _wait_for_request_slot(self) -> None:
+        """Wait until the next API request may be started."""
+        now = asyncio.get_running_loop().time()
+        delay = self._request_interval - (now - self._last_request_started)
+        if delay > 0:
+            await asyncio.sleep(delay)
+        self._last_request_started = asyncio.get_running_loop().time()
 
     def getAESTool(self):
         """Return an instance of AESTool for encryption/decryption."""
@@ -158,14 +177,14 @@ class TecnosystemiAPI:
         else:
             raise ValueError("Invalid token format")
 
-    async def calcToken(self):
+    async def _calc_token_locked(self):
         """Calculate the new token using the stored token and counter."""
         if self.token is None:
             return None
 
         # If the token is expired, we need to perform a new login
         if time.time() >= self.token_expiry:
-            await self.login()
+            await self._login_locked()
 
             # In case the login fails and token cannot be obtained,
             # we just return None to mean that the API is not available
@@ -177,44 +196,50 @@ class TecnosystemiAPI:
         # Calculate the token using the stored token and counter
         return self.getAESTool().encrypt(f"{self.token}_{self.counter}")
 
+    async def calcToken(self):
+        """Calculate a new token while preventing concurrent counter updates."""
+        async with self.api_lock:
+            return await self._calc_token_locked()
+
     async def GetPlants(self):
         """Get the list of plants from the Tecnosystemi API."""
-        token = await self.calcToken()
-        if token is None:
-            raise RuntimeError("Token is not available")
-        url = self.base_url + "/api/v1/GetPlants"
-        auth = aiohttp.BasicAuth(self.username, "PwdProAir")
-        headers = {"Token": token}
-        async with self.session.get(url, auth=auth, headers=headers) as response:
-            response_data = await response.json()
-            if response.status == 200 and response_data.get("ResCode") == 0:
-                return [
-                    Plant(x) for x in json.loads(response_data.get("ResDescr", "[]"))
-                ]
-            return []
+        async with self.api_lock:
+            token = await self._calc_token_locked()
+            if token is None:
+                raise RuntimeError("Token is not available")
+            url = self.base_url + "/api/v1/GetPlants"
+            auth = aiohttp.BasicAuth(self.username, "PwdProAir")
+            headers = {"Token": token}
+            await self._wait_for_request_slot()
+            async with self.session.get(url, auth=auth, headers=headers) as response:
+                response_data = await response.json()
+                if response.status == 200 and response_data.get("ResCode") == 0:
+                    return [
+                        Plant(x)
+                        for x in json.loads(response_data.get("ResDescr", "[]"))
+                    ]
+                return []
 
     async def getDeviceState(self, device, pin):
         """Get the state of a specific device."""
-        token = await self.calcToken()
-        if token is None:
-            raise RuntimeError("Token is not available")
-        url = self.base_url + f"/api/v1/GetCUState?cuSerial={device.Serial}&PIN={pin}"
-        auth = aiohttp.BasicAuth(self.username, "PwdProAir")
-        headers = {"Token": token}
-        async with (
-            self.api_lock,
-            self.session.get(url, auth=auth, headers=headers) as response,
-        ):
-            if response.status == 200:
-                return await response.json()
-            return None
+        async with self.api_lock:
+            token = await self._calc_token_locked()
+            if token is None:
+                raise RuntimeError("Token is not available")
+            url = (
+                self.base_url
+                + f"/api/v1/GetCUState?cuSerial={device.Serial}&PIN={pin}"
+            )
+            auth = aiohttp.BasicAuth(self.username, "PwdProAir")
+            headers = {"Token": token}
+            await self._wait_for_request_slot()
+            async with self.session.get(url, auth=auth, headers=headers) as response:
+                if response.status == 200:
+                    return await response.json()
+                return None
 
     async def updateCUState(self, device, pin, cmd):
         """Update the state of a specific device (globally across different zones)."""
-        token = await self.calcToken()
-        if token is None:
-            raise RuntimeError("Token is not available")
-
         cmd["c"] = "upd_cu"
         cmd["pin"] = pin
         if "is_off" not in cmd:
@@ -240,28 +265,28 @@ class TecnosystemiAPI:
 
         url = self.base_url + "/api/v1/UpdateCUData"
         auth = aiohttp.BasicAuth(self.username, "PwdProAir")
-        headers = {"Token": token, "Content-Type": "application/json"}
-        async with (
-            self.api_lock,
-            self.session.post(url, json=data, auth=auth, headers=headers) as response,
-        ):
-            if response.status == 200:
-                response_data = await response.json()
-                if response_data.get("ResCode") == 0:
-                    return True
+        async with self.api_lock:
+            token = await self._calc_token_locked()
+            if token is None:
+                raise RuntimeError("Token is not available")
+            headers = {"Token": token, "Content-Type": "application/json"}
+            await self._wait_for_request_slot()
+            async with self.session.post(
+                url, json=data, auth=auth, headers=headers
+            ) as response:
+                if response.status == 200:
+                    response_data = await response.json()
+                    if response_data.get("ResCode") == 0:
+                        return True
+                    raise RuntimeError(
+                        f"Update failed with error code: {response_data.get('ResCode')}"
+                    )
                 raise RuntimeError(
-                    f"Update failed with error code: {response_data.get('ResCode')}"
+                    f"Update failed with HTTP status code: {response.status}"
                 )
-            raise RuntimeError(
-                f"Update failed with HTTP status code: {response.status}"
-            )
 
     async def updateDeviceState(self, device, pin, zoneid, cmd):
         """Update the state of a specific zone in the device."""
-        token = await self.calcToken()
-        if token is None:
-            raise RuntimeError("Token is not available")
-
         cmd["id_zona"] = zoneid
         cmd["pin"] = pin
         cmd["c"] = "upd_zona"
@@ -282,24 +307,33 @@ class TecnosystemiAPI:
 
         url = self.base_url + "/api/v1/UpdateZonaData"
         auth = aiohttp.BasicAuth(self.username, "PwdProAir")
-        headers = {"Token": token, "Content-Type": "application/json"}
-        async with (
-            self.api_lock,
-            self.session.post(url, json=data, auth=auth, headers=headers) as response,
-        ):
-            if response.status == 200:
-                response_data = await response.json()
-                if response_data.get("ResCode") == 0:
-                    return True
+        async with self.api_lock:
+            token = await self._calc_token_locked()
+            if token is None:
+                raise RuntimeError("Token is not available")
+            headers = {"Token": token, "Content-Type": "application/json"}
+            await self._wait_for_request_slot()
+            async with self.session.post(
+                url, json=data, auth=auth, headers=headers
+            ) as response:
+                if response.status == 200:
+                    response_data = await response.json()
+                    if response_data.get("ResCode") == 0:
+                        return True
+                    raise RuntimeError(
+                        f"Update failed with error code: {response_data.get('ResCode')}"
+                    )
                 raise RuntimeError(
-                    f"Update failed with error code: {response_data.get('ResCode')}"
+                    f"Update failed with HTTP status code: {response.status}"
                 )
-            raise RuntimeError(
-                f"Update failed with HTTP status code: {response.status}"
-            )
 
     async def login(self):
         """Login to the Tecnosystemi API."""
+        async with self.api_lock:
+            return await self._login_locked()
+
+    async def _login_locked(self):
+        """Login to the Tecnosystemi API while holding the API lock."""
         password = self.getAESTool().encrypt(self.password)
 
         data = {
@@ -313,10 +347,10 @@ class TecnosystemiAPI:
         url = self.base_url + "/apiTS/v2/Login"
         auth = aiohttp.BasicAuth("UsrProAir", "PwdProAir")
         headers = {"Token": self.fix_token, "Content-Type": "application/json"}
-        async with (
-            self.api_lock,
-            self.session.post(url, json=data, auth=auth, headers=headers) as response,
-        ):
+        await self._wait_for_request_slot()
+        async with self.session.post(
+            url, json=data, auth=auth, headers=headers
+        ) as response:
             if response.status == 200:
                 login_data = await response.json()
                 if login_data.get("ResCode") != 0:
