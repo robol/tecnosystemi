@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from homeassistant.components.climate import (
+    ATTR_HVAC_MODE,
     FAN_AUTO,
     FAN_HIGH,
     FAN_LOW,
@@ -151,10 +152,26 @@ class TecnosystemiMasterClimateEntity(TecnosystemiCoordinatorEntity, ClimateEnti
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set new target temperature."""
+        hvac_mode = kwargs.get(ATTR_HVAC_MODE)
+        is_cool = 1 if self.device_state["IsCooling"] else 0
+        cool_mod = self.device_state["OperatingModeCooling"]
+
+        if hvac_mode == HVACMode.HEAT:
+            is_cool = 0
+        elif hvac_mode == HVACMode.COOL:
+            is_cool = 1
+            cool_mod = 1
+        elif hvac_mode == HVACMode.DRY:
+            is_cool = 1
+            cool_mod = 2
+        elif hvac_mode == HVACMode.FAN_ONLY:
+            is_cool = 1
+            cool_mod = 3
+
         cmd = {
             "is_off": 1 if self.device_state["IsOFF"] else 0,
-            "is_cool": 1 if self.device_state["IsCooling"] else 0,
-            "cool_mod": self.device_state["OperatingModeCooling"],
+            "is_cool": is_cool,
+            "cool_mod": cool_mod,
             "t_can": int(kwargs["temperature"] * 10),
         }
         await self.async_send_command(cmd)
@@ -226,8 +243,9 @@ class TecnosystemiClimateEntity(TecnosystemiCoordinatorZoneEntity, ClimateEntity
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set new target temperature."""
         zone_state = self.get_zone_state()
+        hvac_mode = kwargs.get(ATTR_HVAC_MODE, self._attr_hvac_mode)
         cmd = {
-            "is_off": 1 if self._attr_hvac_mode == HVACMode.OFF else 0,
+            "is_off": 1 if hvac_mode == HVACMode.OFF else 0,
             "t_set": str(int(kwargs["temperature"] * 10)),
             "name": zone_state["Name"],
         }
