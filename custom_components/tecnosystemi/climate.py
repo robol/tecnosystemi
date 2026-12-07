@@ -71,7 +71,7 @@ class TecnosystemiMasterClimateEntity(TecnosystemiCoordinatorEntity, ClimateEnti
     _attr_has_entity_name = False
     _attr_hvac_modes = [HVACMode.HEAT, HVACMode.COOL, HVACMode.DRY, HVACMode.FAN_ONLY]
     _attr_hvac_mode = HVACMode.OFF
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE
     _attr_target_temperature_step = 1.0
     _attr_max_temp = 31.0
@@ -108,7 +108,7 @@ class TecnosystemiMasterClimateEntity(TecnosystemiCoordinatorEntity, ClimateEnti
         else:
             _LOGGER.warning("Unsupported mode in Tecnosystemi integration")
 
-        self._attr_target_temperature = (
+        self._attr_native_target_temperature = (
             float(self.device_state["TempCan"]) / 10.0
         )
 
@@ -181,7 +181,7 @@ class TecnosystemiClimateEntity(TecnosystemiCoordinatorZoneEntity, ClimateEntity
     """Minimal Climate entity for Tecnosystemi integration."""
 
     _attr_has_entity_name = False
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.FAN_MODE
     )
@@ -215,8 +215,8 @@ class TecnosystemiClimateEntity(TecnosystemiCoordinatorZoneEntity, ClimateEntity
         self._attr_hvac_mode = (
             HVACMode.OFF if zone_state["IsOFF"] else HVACMode.AUTO
         )
-        self._attr_current_temperature = float(zone_state["Temp"]) / 10.0
-        self._attr_target_temperature = float(zone_state["SetTemp"]) / 10.0
+        self._attr_native_current_temperature = float(zone_state["Temp"]) / 10.0
+        self._attr_native_target_temperature = float(zone_state["SetTemp"]) / 10.0
         self._attr_current_humidity = float(zone_state.get("Umd", 0)) / 10.0
 
         fan_mode = zone_state.get("SerrandaSet")
@@ -253,14 +253,14 @@ class TecnosystemiClimateEntity(TecnosystemiCoordinatorZoneEntity, ClimateEntity
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Set new HVAC mode."""
-        if self._attr_target_temperature is None:
+        if self._attr_native_target_temperature is None:
             return
 
         zone_state = self.get_zone_state()
 
         cmd = {
             "is_off": 1 if hvac_mode == HVACMode.OFF else 0,
-            "t_set": str(int(self._attr_target_temperature * 10)),
+            "t_set": str(int(self._attr_native_target_temperature * 10)),
             "name": zone_state["Name"],
             "shu_set": self.get_serranda_set(),
             "fan_set": self.get_serranda_set(),
@@ -281,7 +281,7 @@ class TecnosystemiClimateEntity(TecnosystemiCoordinatorZoneEntity, ClimateEntity
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
         """Set new fan mode."""
-        if self._attr_target_temperature is None:
+        if self._attr_native_target_temperature is None:
             return
 
         if fan_mode == FAN_AUTO:
@@ -301,7 +301,7 @@ class TecnosystemiClimateEntity(TecnosystemiCoordinatorZoneEntity, ClimateEntity
             "shu_set": serranda_set,
             "fan_set": serranda_set,
             "name": zone_state["Name"],
-            "t_set": str(int(self._attr_target_temperature * 10)),
+            "t_set": str(int(self._attr_native_target_temperature * 10)),
             "is_off": 1 if self._attr_hvac_mode == HVACMode.OFF else 0,
         }
         await self.async_send_command(cmd)
