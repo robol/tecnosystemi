@@ -4,18 +4,24 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
-import logging
-from typing import Any
 import json
+import logging
+from time import monotonic
+from typing import Any
+
+from aiohttp import ClientConnectionError, ClientPayloadError
 
 from homeassistant.const import CONF_PIN
 from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.update_coordinator import (
+    CoordinatorEntity,
+    DataUpdateCoordinator,
+    UpdateFailed,
+)
 
 from .api import TecnosystemiAPI
-from .const import DOMAIN
+from .const import DOMAIN, MAX_STALE_AGE
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,6 +48,7 @@ class TecnosystemiCoordinator(DataUpdateCoordinator):
         self.api = api
         self._plants = []
         self.device_state = {}
+        self._last_successful_update: float | None = None
 
     async def _async_setup(self):
         """Set up the coordinator.
@@ -78,6 +85,11 @@ class TecnosystemiCoordinator(DataUpdateCoordinator):
                             device, self.get_device_pin(device.Serial)
                         )
 
+                    if state is None:
+                        raise UpdateFailed(
+                            "No device state returned after logging in again"
+                        )
+
                     state["Device"] = device
                     state["Plant"] = plant
 
@@ -112,14 +124,33 @@ class TecnosystemiCoordinator(DataUpdateCoordinator):
                 # Try again, without catching the second timeout error. This helps with
                 # the fact that sometimes the API is either slow or the call gets lost,
                 # and retrying a second time usually works.
-                _LOGGER.warning(
+                _LOGGER.debug(
                     "Timeout while fetching Tecnosystemi API data, retrying a second time"
                 )
-                return await self._async_api_call()
-            else:
-                return data
+                data = await self._async_api_call()
+        except (ClientConnectionError, ClientPayloadError, TimeoutError) as err:
+            # Only a complete, successful poll renews the grace period. Returning
+            # the cached data keeps CoordinatorEntity instances available while
+            # the normal polling interval gives the network time to recover.
+            if (
+                self.last_update_success
+                and self.data is not None
+                and self._last_successful_update is not None
+                and monotonic() - self._last_successful_update
+                < MAX_STALE_AGE.total_seconds()
+            ):
+                _LOGGER.debug(
+                    "Network error fetching Tecnosystemi data; keeping the last "
+                    "successful update: %s",
+                    err,
+                )
+                return self.data
+            raise UpdateFailed(f"Error communicating with API: {err}") from err
         except RuntimeError as err:
             raise UpdateFailed(f"Error communicating with API: {err}") from None
+
+        self._last_successful_update = monotonic()
+        return data
 
 class TecnosystemiCoordinatorEntity(CoordinatorEntity):
     """Generic entity representing data from a Tecnosystemi device."""

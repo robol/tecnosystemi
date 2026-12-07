@@ -27,3 +27,21 @@ and the same PIN is used across all Tecnosystemi systems (if you have more than 
 
 Maybe other versions could work, but I have not tested them. Feel free to reach out in case you 
 get it working. 
+
+## Temporary network failures
+
+The integration polls the cloud API every minute. If a connection, DNS, timeout,
+or interrupted-response error occurs, it keeps the last successfully fetched data
+available for up to five minutes from the last successful poll. Polling continues
+normally during this grace period, and transient errors are logged at debug level.
+Timeouts are retried once before falling back to the cached data.
+
+If the next failed poll finds the data is five minutes old or older, Home Assistant
+marks the entities unavailable and logs the failure once. A successful poll restores
+availability and starts a new grace period. The grace period applies only after a
+successful poll in the current session; there is no cached-data fallback during
+initial setup or after a restart. API/login errors and failed control commands are
+not hidden by this fallback.
+
+The grace period can be adjusted using `MAX_STALE_AGE` in
+`custom_components/tecnosystemi/const.py`.

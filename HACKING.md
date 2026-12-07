@@ -1,4 +1,17 @@
+## Running tests
+
+Use Python 3.14 and install the development dependencies:
+
+```sh
+python -m pip install -r requirements-dev.txt
+python -m pytest tests
+```
+
+The coordinator tests use Home Assistant's real coordinator and mock only the
+cloud API and clock; they do not contact Tecnosystemi servers.
+
 ## Technical details
+
 This repository contains a Home Assistant integration to support the air conditioning 
 management systems from [Tecnosystemi](https://www.tecnosystemi.com).
 
