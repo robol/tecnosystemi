@@ -8,6 +8,8 @@ The integration uses the same API endpoints of the apps, and both can be used at
 
 ## How to install
 
+Requires Home Assistant 2026.11.0 or newer.
+
 The easiest installation method is to use [HACS](https://www.hacs.xyz/). If your Home Assistant 
 instance has HACS already configured, you can add the custom repository ```robol/tecnosystemi```, 
 and then you will find the integration directly in HACS.
